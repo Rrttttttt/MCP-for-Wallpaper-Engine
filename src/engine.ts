@@ -7,6 +7,7 @@ import { Fault, type Config, type Files, noLinks, readTree, writeTree, revision,
 import { Projects, validate, checkProperties } from './projects.js';
 import { Cdp, endpoint, findTarget, matchesProject } from './cdp.js';
 import { nativeAvailable, nativeCall, pngInfo, type WindowIdentity } from './native.js';
+import { PixelRegionAnalysis, type PixelRegion } from './pixel-region.js';
 
 const execFileAsync = promisify(execFile);
 interface Preview {
@@ -150,8 +151,9 @@ export class Engine {
     catch(e) { throw new Fault(e instanceof Fault ? e.code : 'WINDOW_VERIFICATION_FAILED',(e as Error).message,{...result,dispatchAttempted:true}); }
     return { previewId:id,backend:'cef',normalized:{x,y},...result,nextStep:'Observe the rendered response; command acknowledgement does not verify eye direction, displacement or edge quality.' };
   }
-  async observe(id: string, count = 1, intervalMs = 250, afterCursor = 0, reload = false, backend: 'auto' | 'cef' | 'native' = 'auto', includeImages = false) {
+  async observe(id: string, count = 1, intervalMs = 250, afterCursor = 0, reload = false, backend: 'auto' | 'cef' | 'native' = 'auto', includeImages = false, pixelRegion?: PixelRegion) {
     const p = this.get(id), images: { path: string; data: string }[] = [], issues: string[] = [];
+    const analysis = pixelRegion && new PixelRegionAnalysis(pixelRegion);
     if (reload) {
       // A bare Page.reload in WE 2.8.42 loses host property/FPS callbacks. Recreate only this owned window instead.
       await this.closeWindow(p);
@@ -192,7 +194,17 @@ export class Engine {
         await this.verifyWindow(p);
         const output = path.join(this.config.workspace,'observations',p.previewId,`${Date.now()}-${i}.png`);
         await atomicWrite(output,data);
-        captures.push({ path:output,...dimensions,backend:selected,windowIdentity:p.identity,timestampTicks:screenshot.timestampTicks,dpi:screenshot.dpi,scope:selected === 'native' ? 'window-including-nonclient-area' : 'page',color:selected === 'native' ? screenshot.color : 'CEF PNG; display color fidelity unverified' });
+        const capture: Record<string,unknown> = { path:output,...dimensions,backend:selected,windowIdentity:p.identity,timestampTicks:screenshot.timestampTicks,dpi:screenshot.dpi,scope:selected === 'native' ? 'window-including-nonclient-area' : 'page',color:selected === 'native' ? screenshot.color : 'CEF PNG; display color fidelity unverified' };
+        captures.push(capture);
+        if (analysis) {
+          try {
+            capture.pixelAnalysis = await analysis.measure(data, dimensions, screenshot.dpi);
+          } catch (error) {
+            const code = error instanceof Fault ? error.code : 'PIXEL_ANALYSIS_FAILED';
+            capture.pixelAnalysis = { status: 'unavailable', region: pixelRegion, code };
+            issues.push(`Frame ${i + 1} pixel analysis: ${code}: ${(error as Error).message}`);
+          }
+        }
         if (includeImages) {
           // Keep MCP payload bounded; full-size files remain available to the user.
           if (images.reduce((n,image) => n + image.data.length,0) + screenshot.data.length <= 8*1024*1024) images.push({ path:output,data:data.toString('base64') });

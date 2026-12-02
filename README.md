@@ -119,7 +119,7 @@ helper 存在时，预览启动、调参、截图和关闭均增加窗口归属�
 | `we_preview_open` | 从固定源码副本打开唯一命名窗口；每个服务会话最多登记一个 Web，Scene 可共存；返回就绪证据或未验证状态 |
 | `we_preview_set_properties` | 校验类型及范围后修改该预览的公开参数，不修改源码默认值 |
 | `we_preview_move_mouse` | 向自有 Web CEF 预览派发鼠标移动；`x/y` 为 0～1 的归一化坐标，左上 `(0,0)`、右下 `(1,1)`；不移动系统光标 |
-| `we_preview_observe` | 采集 1–3 张 PNG；默认只返回文本诊断和文件路径；`includeImages:true` 才附带有界图像内容；`backend:auto/cef/native` 选择捕获路径 |
+| `we_preview_observe` | 采集 1–3 张 PNG，返回文本诊断和路径。传 `pixelRegion` 可测量局部颜色和帧间变化，传 `includeImages:true` 可附带图像。支持 `auto/cef/native`。 |
 | `we_preview_close` | 只关闭本服务创建的预览窗口，不发送全局 stop 或 kill |
 | `we_publish_prepare` | 复制运行工程到发布暂存目录并输出剩余步骤，不打包 `.pkg` 或上传 |
 
@@ -139,6 +139,16 @@ Web JS 语法检查区分 HTML 中的普通脚本与模块，覆盖内联脚本�
 4. 临时调参后，把满意的值写入 `project.json` 的 `general.properties`，再打开新的预览；Web 须先关闭现有 Web 预览。已有预览始终指向原来的固定源码副本。
 5. `we_preview_observe` 的 `reload: true` 会关闭并重开这个预览窗口，从同一源码副本重新初始化宿主。运行参数会恢复为该副本的源码默认值。
 6. 通过多帧检查后执行发布准备，检查预览图、动态资源、素材权利和元数据，再用官方编辑器导入、发布。
+
+纯文本客户端可以用下面的参数观察某个区域是否在动。先从一次普通观察的 `captures` 读取截图尺寸，再按目标位置选择矩形。坐标原点在 PNG 左上角，单位是物理像素，原生窗口截图包含标题栏和边框。
+
+```json
+{"previewId":"<当前预览 ID>","count":3,"intervalMs":500,"pixelRegion":{"left":13,"top":110,"width":320,"height":112}}
+```
+
+读取每一帧的 `captures[].pixelAnalysis`。区域最多 2,073,600 像素，按原分辨率测量。成功时 `status` 为 `measured`，`meanRgb` 是三个颜色通道各自的均值（8 位 sRGB，透明像素叠加在黑底上）。同一次调用内，从第 2 帧起，`difference.changedPixels` 给出与上一帧任一通道不同的像素数，`meanAbsoluteRgb` 是整个区域每通道的平均绝对差（0–255），`bounds` 是包住所有变化像素的截图坐标矩形。没有变化时计数为 0，`bounds` 为 `null`。
+
+首次取样、截图尺寸或 DPI 改变、上一帧测量失败时，`difference` 为 `null`。若区域越过截图边界或解码失败，截图仍可读取，测量返回 `status:"unavailable"` 和错误码。选择区域时应避开窗口提示，结合关闭动效后的静止帧作对照。变化范围也可能包含背景动画。
 
 版本冲突返回 `REVISION_CONFLICT`，应重新 inspect 后再修改。成功修改返回 `checkpointId`；无变化的调用返回 `checkpointId: null`。错误通过 MCP `isError` 和结构化错误代码返回。
 

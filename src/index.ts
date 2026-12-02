@@ -8,6 +8,7 @@ import { Engine } from './engine.js';
 import { inspectImage, importImage } from './images.js';
 import { inspectMedia, importMedia, createVideo } from './media.js';
 import {createImageScene} from './scene.js';
+import { maxRegionPixels } from './pixel-region.js';
 
 const configFlag = process.argv.indexOf('--config');
 const configFile = configFlag >= 0 ? process.argv[configFlag + 1]! : fileURLToPath(new URL('../we.config.json', import.meta.url));
@@ -61,7 +62,15 @@ if (process.argv.includes('--probe')) {
     tool('we_preview_open','Launch a uniquely named official engine window from an immutable source snapshot. One registered Web preview per server session: close it before opening another. Scene previews may coexist. Reports evidence or explicit unverified state; never changes the desktop wallpaper.',{projectId:pid,width:z.number().int().min(320).max(7680).default(1280),height:z.number().int().min(240).max(4320).default(720)},a => engine.open(a.projectId,a.width,a.height));
     tool('we_preview_set_properties','Validate and send named properties only to an owned preview window; source defaults stay unchanged.',{previewId:z.string().uuid(),properties:values},a => engine.setProperties(a.previewId,a.properties));
     tool('we_preview_move_mouse','Move a virtual pointer only in an owned Web CEF preview. x/y are normalized [0,1], top-left to bottom-right, mapped using the current CSS viewport. No system cursor movement, clicks or native Scene fallback. Dispatch acknowledgement does not prove visual response.',{previewId:z.string().uuid(),x:z.number().finite().min(0).max(1),y:z.number().finite().min(0).max(1)},a => engine.moveMouse(a.previewId,a.x,a.y));
-    tool('we_preview_observe','Capture owned CEF or native-window PNGs and available diagnostics. Defaults to text and saved paths; includeImages opts into bounded MCP image blocks. Native frames do not prove Scene script health. reload reopens the fixed snapshot.',{previewId:z.string().uuid(),count:z.number().int().min(1).max(3).default(1),intervalMs:z.number().int().min(100).max(2000).default(250),afterCursor:z.number().int().min(0).default(0),reload:z.boolean().default(false),backend:z.enum(['auto','cef','native']).default('auto'),includeImages:z.boolean().default(false)},a => engine.observe(a.previewId,a.count,a.intervalMs,a.afterCursor,a.reload,a.backend,a.includeImages));
+    tool('we_preview_observe','Capture owned CEF or native-window PNGs and diagnostics. Optional pixelRegion measures mean sRGB and exact changes between consecutive captures in this call. Use saved PNG coordinates (native includes window borders). Defaults to text; includeImages adds bounded image blocks. reload reopens the fixed snapshot.',{
+      previewId:z.string().uuid(),count:z.number().int().min(1).max(3).default(1),intervalMs:z.number().int().min(100).max(2000).default(250),
+      afterCursor:z.number().int().min(0).default(0),reload:z.boolean().default(false),backend:z.enum(['auto','cef','native']).default('auto'),includeImages:z.boolean().default(false),
+      pixelRegion:z.object({
+        left:z.number().int().min(0).max(8191),top:z.number().int().min(0).max(8191),
+        width:z.number().int().min(1).max(8192),height:z.number().int().min(1).max(8192)
+      }).refine(r => r.width * r.height <= maxRegionPixels, 'Pixel region exceeds 2073600 pixels.').optional()
+        .describe('Rectangle in physical screenshot pixels from its top left, up to 2073600 pixels. Use count 2 or 3 for differences.')
+    },a => engine.observe(a.previewId,a.count,a.intervalMs,a.afterCursor,a.reload,a.backend,a.includeImages,a.pixelRegion));
     tool('we_preview_close','Close only a window created by this server session. No global stop/kill commands.',{previewId:z.string().uuid()},a => engine.close(a.previewId));
     tool('we_publish_prepare','Stage offline runtime sources and a preparation report; never packs native assets or uploads to Workshop.',{projectId:pid,intent:z.enum(['new','update']).default('new')},a => projects.publish(a.projectId,a.intent));
     tool('we_image_inspect','Inspect and fully decode a static PNG/JPEG/WebP beneath configured assetRoots. sourceRoot is its zero-based index; sourcePath is relative. Returns dimensions, alpha, orientation and SHA256 as text. No arbitrary paths or image blocks.',{sourceRoot:z.number().int().min(0),sourcePath:z.string().min(1).max(240)},a=>inspectImage(config,a.sourceRoot,a.sourcePath),true);

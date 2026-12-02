@@ -67,7 +67,21 @@ try {
   assert.equal(project.manifest.type,'web');
   preview=await call('we_preview_open',{projectId:project.projectId,width:960,height:540});
   assert.equal(preview.state,'page-ready');await attach();
-  const initial=await observe({count:2,intervalMs:300});assert.deepEqual(initial.evidence.diagnostics.errors,[]);
+  const pixelRegion={left:0,top:0,width:1,height:1};
+  const initial=await observe({count:2,intervalMs:300,pixelRegion});assert.deepEqual(initial.evidence.diagnostics.errors,[]);
+  let previousRgb;
+  for(const capture of initial.captures) {
+    const {pixels,channels}=decodePng(await fs.readFile(capture.path));
+    const alpha=channels===4?pixels[3]/255:1;
+    const analysis=capture.pixelAnalysis,rgb=analysis.meanRgb;
+    assert.equal(analysis.status,'measured');
+    for(let i=0;i<3;i++) assert.ok(Math.abs(rgb[i]-pixels[i]*alpha)<1,'Single-pixel mean must match the saved PNG composited on black.');
+    if(previousRgb) {
+      const delta=rgb.reduce((sum,value,i)=>sum+Math.abs(value-previousRgb[i]),0);
+      assert.deepEqual(analysis.difference,{changedPixels:delta?1:0,meanAbsoluteRgb:delta/3,bounds:delta?pixelRegion:null});
+    } else assert.equal(analysis.difference,null);
+    previousRgb=rgb;
+  }
   await call('we_preview_set_properties',{previewId:preview.previewId,properties:{speed:0.7}});
   assert.equal((await observe()).evidence.diagnostics.settings.speed,0.7);
   report.checks.push({name:'live-property-readback',speed:0.7});
