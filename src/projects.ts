@@ -3,7 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WorkspaceLock } from './workspace.js';
-import { checkWebJavaScript } from './javascript.js';
+import { checkWebSources } from './javascript.js';
 import { Fault, type Config, type Files, readTree, revision, manifest, safeJoin, noLinks, writeTree, atomicWrite, hash, json, relativeFile } from './files.js';
 
 export function checkProperties(definitions: Record<string, any>, values: Record<string, unknown>) {
@@ -42,13 +42,15 @@ export function validate(files: Files) {
   try { if (!files.has(relativeFile(p.file))) errors.push(`Missing entry: ${p.file}`); }
   catch { errors.push('Entry must be an ordinary relative file path.'); }
   if (p.preview && !files.has(p.preview)) errors.push(`Missing preview: ${p.preview}`);
+  const isWeb = String(p.type).toLowerCase() === 'web';
   for (const [name, data] of files) {
     if (name.endsWith('.json')) { try { JSON.parse(data.toString()); } catch { errors.push(`Invalid JSON: ${name}`); } }
     if (/\.(html|css|js)$/i.test(name)) {
       const text = data.toString();
       if (/https?:\/\/|wss?:\/\//i.test(text)) warnings.push(`External URL in ${name}; offline operation needs review.`);
       if (/wallpaperRegisterAudioListener/.test(text) && p.general?.supportsaudioprocessing !== true) errors.push('Audio listener requires general.supportsaudioprocessing: true; a root-level flag does not enable engine audio processing.');
-      const references = name.endsWith('.html') ? [...text.matchAll(/(?:src|href)\s*=\s*["']([^"'#]+)["']/gi)].map(m => m[1]!) :
+      // Web HTML references are checked on the parsed document in the isolated worker.
+      const references = !isWeb && name.endsWith('.html') ? [...text.matchAll(/(?:src|href)\s*=\s*["']([^"'#]+)["']/gi)].map(m => m[1]!) :
         name.endsWith('.css') ? [...text.matchAll(/url\(\s*["']?([^\s)"']+)/gi)].map(m => m[1]!) : [];
       for (const ref of references) {
         if (/^(?:data:|https?:|#)/i.test(ref)) continue;
@@ -106,12 +108,23 @@ export function validate(files: Files) {
       if (scene?.objects?.length > 2000) warnings.push('Scene dependency inspection truncated at 2000 objects.');
     } catch { errors.push('Cannot inspect Scene image dependencies; check scene, model and material JSON structure.'); }
   }
-  const javascript = String(p.type).toLowerCase() === 'web' ? checkWebJavaScript(files) : undefined;
-  if (javascript) {
+  const web = isWeb ? checkWebSources(files) : undefined;
+  if (web) {
+    const { javascript } = web;
+    errors.push(...web.dependencyErrors);
+    warnings.push(...web.dependencyWarnings);
     errors.push(...javascript.issues.map(issue => `${issue.code}: ${issue.file}${issue.line ? `:${issue.line}:${issue.column}` : ''}: ${issue.message}`));
     warnings.push(...javascript.warnings);
   }
-  return { valid: errors.length === 0, errors, warnings: [...new Set(warnings)], ...(javascript ? {javascript} : {}), ...(String(p.type).toLowerCase() === 'scene' ? {sceneDependencies} : {}), engineVerification: 'unverified', limitations: ['Static reference checks cover HTML/CSS and local Scene image-model/material/texture chains; arbitrary scripts, shaders and other Scene layer types require runtime/editor verification.', 'Web JavaScript syntax checks do not execute code or prove CEF compatibility, module resolution, host APIs or visual correctness. SceneScript and GLSL are not parsed as Web JavaScript. Inline event handlers, dynamically generated scripts, base URLs and non-UTF-8 sources require separate review.'] };
+  return {
+    valid: errors.length === 0, errors, warnings: [...new Set(warnings)],
+    ...(web ? { javascript: web.javascript } : {}), ...(String(p.type).toLowerCase() === 'scene' ? {sceneDependencies} : {}),
+    engineVerification: 'unverified',
+    limitations: [
+      'Static reference checks cover HTML/CSS and local Scene image-model/material/texture chains; arbitrary scripts, shaders and other Scene layer types require runtime/editor verification.',
+      'Web JavaScript syntax checks do not execute code or prove CEF compatibility, module resolution, host APIs or visual correctness. SceneScript and GLSL are not parsed as Web JavaScript. Responsive srcset candidates, dynamic URL changes, inline SVG scripts, event handlers and non-UTF-8 sources require separate review.'
+    ]
+  };
 }
 
 export class Projects {

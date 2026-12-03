@@ -11,8 +11,63 @@ const jsTypes = new Set(['application/ecmascript','application/javascript','appl
   'text/ecmascript','text/javascript','text/javascript1.0','text/javascript1.1','text/javascript1.2','text/javascript1.3',
   'text/javascript1.4','text/javascript1.5','text/jscript','text/livescript','text/x-ecmascript','text/x-javascript']);
 
-export function parseWebJavaScript(files: Files) {
+const htmlNamespace = 'http://www.w3.org/1999/xhtml';
+const svgNamespace = 'http://www.w3.org/2000/svg';
+const srcElements = new Set(['audio','embed','iframe','img','input','source','track','video']);
+const resourceLinkRels = new Set(['stylesheet','icon','manifest','preload','modulepreload','prefetch',
+  'apple-touch-icon','apple-touch-startup-image','mask-icon']);
+const svgHrefElements = new Set(['a','image','use','feImage','script','linearGradient','radialGradient',
+  'pattern','filter','textPath','mpath','animate','animateMotion','animateTransform','set']);
+
+function* elements(document: DefaultTreeAdapterTypes.Document) {
+  const nodes: DefaultTreeAdapterTypes.Node[] = [document];
+  while (nodes.length) {
+    const node = nodes.pop()!;
+    if ('childNodes' in node) for (let i = node.childNodes.length - 1; i >= 0; i--) nodes.push(node.childNodes[i]!);
+    // parse5 stores inert template contents in a separate document fragment.
+    if ('tagName' in node) yield node;
+  }
+}
+
+function resourceUrl(node: DefaultTreeAdapterTypes.Element) {
+  if (node.namespaceURI === svgNamespace && svgHrefElements.has(node.tagName)) {
+    // SVG2 href takes precedence over xlink:href regardless of their order.
+    return (node.attrs.find(a => a.name === 'href' && !a.prefix)
+      ?? node.attrs.find(a => a.name === 'href' && a.prefix === 'xlink'))?.value;
+  }
+  if (node.namespaceURI !== htmlNamespace) return;
+  const attr = (name: string) => node.attrs.find(a => a.name === name)?.value;
+  if (node.tagName === 'input' && attr('type')?.toLowerCase() !== 'image') return;
+  if (node.tagName === 'iframe' && attr('srcdoc') !== undefined) return;
+  if (srcElements.has(node.tagName)) return attr('src');
+  if (node.tagName === 'link') {
+    if (attr('rel')?.toLowerCase().split(/\s+/).some(rel => resourceLinkRels.has(rel))) return attr('href');
+  } else if (node.tagName === 'a' || node.tagName === 'area') return attr('href');
+}
+
+// A local base is a project-relative file or a directory ending in "/".
+// null represents an external URL. Resolution only looks up names in the in-memory snapshot.
+function resolveReference(raw: string, base: string | null, forBase = false): string | null {
+  const ref = raw.trim();
+  if (/^(?:https?:|data:)/i.test(ref)) return null;
+  if (/^[a-z][\w+.-]*:|[\\\x00-\x1f]/i.test(ref)) throw new Error('Unsupported URL');
+  if (base === null) return null;
+  const pathname = ref.split(/[?#]/, 1)[0]!;
+  if (!pathname) return base;
+  if (pathname.startsWith('/') || /%2f|%5c/i.test(pathname)) throw new Error('Absolute or encoded separator');
+  const decoded = decodeURIComponent(pathname);
+  const directory = base.endsWith('/') ? base : path.posix.dirname(base);
+  const target = path.posix.join(directory, decoded);
+  if (forBase && /(?:\/|(?:^|\/)\.{1,2})$/.test(decoded)) {
+    const folder = target.replace(/\/$/, '');
+    return folder === '.' ? './' : relativeFile(folder) + '/';
+  }
+  return relativeFile(target);
+}
+
+export function parseWebSources(files: Files, projectNames: ReadonlySet<string>) {
   const checked: Source[] = [], issues: Issue[] = [], warnings: string[] = [];
+  const dependencyErrors: string[] = [], dependencyWarnings = new Set<string>();
   const referenced = new Set<string>(), seen = new Set<string>();
   let bytes = 0, stopped = false;
   function issue(value: Issue) {
@@ -54,12 +109,34 @@ export function parseWebJavaScript(files: Files) {
     if (!/\.html?$/i.test(file) || !budget(file, data.length)) continue;
     // HTML parsing handles comments, quoted '>' characters, raw script text and inert templates.
     const document = parseHtml(data.toString('utf8'), { sourceCodeLocationInfo: true });
-    const nodes: DefaultTreeAdapterTypes.Node[] = [document];
+    let base: string | null = file, hasBase = false;
     let inline = 0;
-    while (nodes.length && !stopped) {
-      const node = nodes.pop()!;
-      if ('childNodes' in node) for (let i = node.childNodes.length - 1; i >= 0; i--) nodes.push(node.childNodes[i]!);
-      if (!('tagName' in node) || node.tagName !== 'script' || node.namespaceURI !== 'http://www.w3.org/1999/xhtml') continue;
+    for (const node of elements(document)) {
+      if (stopped) break;
+      if (node.namespaceURI === htmlNamespace && node.tagName === 'base') {
+        const href = node.attrs.find(attr => attr.name === 'href');
+        if (hasBase || !href) continue;
+        hasBase = true;
+        // HTML ignores data: and javascript: as document bases.
+        if (/^(?:data|javascript):/i.test(href.value.trim())) continue;
+        try { base = resolveReference(href.value, file, true); }
+        catch { if (dependencyErrors.length < 64) dependencyErrors.push(`Unsafe base href in ${file}`); }
+        continue;
+      }
+      if (node.namespaceURI !== htmlNamespace || node.tagName !== 'script') {
+        if (dependencyErrors.length >= 64) continue;
+        const ref = resourceUrl(node)?.trim();
+        if (!ref || ((node.tagName === 'area' || node.tagName === 'a') && /^(?:mailto:|tel:)/i.test(ref))) continue;
+        try {
+          const target = resolveReference(ref, base);
+          if (target === null) {
+            if (!/^data:/i.test(ref) && dependencyWarnings.size < 32) dependencyWarnings.add(`External HTML dependency in ${file}; offline availability requires review.`);
+          } else if (!projectNames.has(target)) {
+            dependencyErrors.push(`Missing dependency ${target} referenced by ${file}`);
+          }
+        } catch { dependencyErrors.push(`Unsafe dependency ${ref.slice(0, 240)} in ${file}`); }
+        continue;
+      }
       const attrs = Object.fromEntries(node.attrs.map(attr => [attr.name, attr.value]));
       const type = (attrs.type ?? '').trim().toLowerCase();
       if (type && type !== 'module' && !jsTypes.has(type)) continue;
@@ -67,10 +144,10 @@ export function parseWebJavaScript(files: Files) {
       const mode = type === 'module' ? 'module' : 'script';
       if (attrs.src !== undefined) {
         const src = attrs.src.trim();
-        if (/^(?:[a-z][\w+.-]*:|\/\/)/i.test(src)) { if (warnings.length < 32) warnings.push(`External/embedded script in ${file} was not fetched or syntax-checked.`); continue; }
         try {
-          if (!src || src.startsWith('/')) throw new Error('Absolute or empty src');
-          const name = relativeFile(path.posix.normalize(path.posix.join(path.posix.dirname(file), decodeURIComponent(src.split(/[?#]/)[0]!))));
+          if (!src) throw new Error('Empty src');
+          const name = resolveReference(src, base);
+          if (name === null) { if (warnings.length < 32) warnings.push(`External/embedded script in ${file} was not fetched or syntax-checked.`); continue; }
           if (!/\.(?:js|mjs)$/i.test(name)) { issue({ code: 'JS_SOURCE_UNSUPPORTED', file, message: 'Local script src must use .js or .mjs for bounded syntax inspection.' }); continue; }
           const script = files.get(name);
           if (!script) { issue({ code: 'JS_SOURCE_MISSING', file, message: `Missing local script: ${name}` }); continue; }
@@ -91,11 +168,13 @@ export function parseWebJavaScript(files: Files) {
     // ponytail: unbound .js loading mode is unknown; check either grammar until module graph analysis is needed.
     check({ file, mode: /\.mjs$/i.test(file) ? 'module' : 'script-or-module', line: 1, column: 1 }, data.toString('utf8'));
   }
-  return { status: issues.length ? 'failed' as const : 'passed' as const, parser: `acorn@${version}`, checked, issues, warnings,
-    runtime: 'unverified' as const };
+  return { javascript: { status: issues.length ? 'failed' as const : 'passed' as const,
+    parser: `acorn@${version}`, checked, issues, warnings, runtime: 'unverified' as const },
+    dependencyErrors, dependencyWarnings: [...dependencyWarnings] };
 }
 
 if (process.argv[2] === '--parse-stdin') {
-  const entries: [string, string][] = JSON.parse(readFileSync(0, 'utf8'));
-  process.stdout.write(JSON.stringify(parseWebJavaScript(new Map(entries.map(([file, base64]) => [file, Buffer.from(base64, 'base64')])))));
+  const { sources, names }: { sources: [string,string][]; names: string[] } = JSON.parse(readFileSync(0, 'utf8'));
+  const files = new Map(sources.map(([file, base64]) => [file, Buffer.from(base64, 'base64')]));
+  process.stdout.write(JSON.stringify(parseWebSources(files, new Set(names))));
 }

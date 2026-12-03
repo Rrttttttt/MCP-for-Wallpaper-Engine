@@ -133,6 +133,8 @@ Web 音频监听器要求 `project.json` 中的 `general.supportsaudioprocessing
 
 Web JS 语法检查区分 HTML 中的普通脚本与模块，覆盖内联脚本及本地 `.js` / `.mjs`。错误包含文件与行列号；损坏脚本会阻止 apply、预览和发布准备。检查只解析、不执行脚本，保留 `engineVerification:unverified`；单文件 1 MiB、输入合计 8 MiB、最多 256 次脚本检查，解析子进程有 3 秒期限。详情与审计剩余任务见[能力审计跟进](docs/capability-audit-followup.md)。
 
+Web 工程的 `.html` 和 `.htm` 文件按 HTML 解析，扩展名不区分大小写。例如，注释中的 `<img src="draft.jpg">` 可以保留，页面中的 `<img src=sky.jpg>` 则要求工程含有对应文件。检查常见元素的静态 `src`、`href` 以及内联 SVG 图片等引用，识别 HTML 实体、相对目录和首个带 `href` 的 HTML `base`。HTTP(S) 依赖提示离线可用性待核实。CSS 的 `url()` 仍沿用文本检查，`srcset`、脚本动态生成的路径和运行时更改的基址需要另行验收。
+
 1. 用 `we_project_create` 创建 `managed/my-wallpaper`。当前模板支持速度、密度、音频开关、星体颜色，运行文件无网络依赖。
 2. 用 `we_project_inspect` 获取 revision 与源码；调用 `we_project_apply` 时传入该 revision。`content: null` 表示删除，其他值是文件的完整新内容。
 3. 打开预览并调用 observe；默认只返回文本和原图路径，适合无多模态模型的 CLI。多模态客户端可显式传 `includeImages:true`。`backend:auto` 优先使用已连接 CEF，否则选择原生后端；没有可用后端则返回错误。
