@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WorkspaceLock } from './workspace.js';
 import { checkWebSources } from './javascript.js';
+import { checkSceneTexture } from './texture.js';
 import { Fault, type Config, type Files, readTree, revision, manifest, safeJoin, noLinks, writeTree, atomicWrite, hash, json, relativeFile } from './files.js';
 
 export function checkProperties(definitions: Record<string, any>, values: Record<string, unknown>) {
@@ -73,9 +74,10 @@ export function validate(files: Files) {
     const dependency = (ref: unknown, kind: string) => {
       if (typeof ref !== 'string') { warnings.push(`Unsupported Scene ${kind} binding; requires engine verification.`); return; }
       try { relativeFile(ref); } catch { errors.push(`Unsafe Scene ${kind} reference: ${ref}`); return; }
-      if (seen.has(ref)) return;
+      const key = kind + ':' + ref;
+      if (seen.has(key)) return;
       if (seen.size >= 2000) { warnings.push('Scene dependency inspection truncated at 2000 references.'); return; }
-      seen.add(ref);
+      seen.add(key);
       sceneDependencies.push({path:ref,kind,status:files.has(ref) ? 'local' : 'unresolved'});
       // Imported scenes can legitimately reference the installation's shared assets.
       if (!files.has(ref)) warnings.push(`Unresolved Scene ${kind}: ${ref}; may require engine assets.`);
@@ -100,7 +102,11 @@ export function validate(files: Files) {
             if (typeof texture !== 'string' || texture.startsWith('_rt_')) continue;
             const ref = `materials/${texture.replace(/\.tex$/i,'')}.tex`;
             const compiled = dependency(ref,'texture');
-            if (compiled && !/^TEXV\d{4}\x00/.test(compiled.subarray(0,9).toString('ascii'))) errors.push(`Invalid compiled texture header: ${ref}`);
+            if (compiled) {
+              const check = checkSceneTexture(compiled);
+              if (check.status === 'invalid') errors.push(`Invalid compiled texture ${ref}: ${check.reason}`);
+              if (check.status === 'unsupported') warnings.push(`Unverified compiled texture ${ref}: ${check.reason}`);
+            }
             if (!files.has(ref) && ['png','jpg','jpeg','tga'].some(extension => files.has(ref.replace(/\.tex$/i,'.'+extension)))) errors.push(`Local Scene texture source requires compilation: ${ref}`);
           }
         }

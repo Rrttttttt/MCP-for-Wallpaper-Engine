@@ -7,13 +7,15 @@ import {Fault,hash,json,noLinks,readTree,writeTree,manifest} from './files.js';
 import {readAssetSource} from './assets.js';
 import {imageMetadata} from './images.js';
 import {Projects,checkProperties,validate} from './projects.js';
+import {requireCompiledTexture} from './texture.js';
 
 const maxTextureBytes=33*1024*1024;
+const lightTextureSize=64;
 function active(signal?:AbortSignal) {if(signal?.aborted) throw new Fault('SCENE_CANCELLED','Scene creation was cancelled before saving a project.');}
 
 // Deterministic RGBA radial light, generated from geometry; no source-image editing or segmentation.
 async function lightPng() {
-  const size=64,data=Buffer.alloc(size*size*4);
+  const size=lightTextureSize,data=Buffer.alloc(size*size*4);
   for(let y=0;y<size;y++) for(let x=0;x<size;x++) {
     const i=(y*size+x)*4,r=Math.hypot((x+.5-size/2)/(size/2),(y+.5-size/2)/(size/2));
     data[i]=255;data[i+1]=230;data[i+2]=170;data[i+3]=Math.round(220*Math.max(0,1-r)**2);
@@ -41,9 +43,9 @@ export async function imageSceneFiles(data:Buffer,properties:Record<string,unkno
   for(const [key,value] of Object.entries(properties)) p.general.properties[key].value=value;
   scene.general.orthogonalprojection={width,height};scene.general.clearcolor='0 0 0';
   const light=scene.objects[0];light.id=2;light.name='Independent light';light.origin.value=`${width*.18} ${height*.8} 0`;
-  light.size='64 64';
-  const scale=p.general.properties.lightSize.value/64;
-  light.scale={value:`${scale} ${scale} 1`,script:"'use strict';\nexport function update(value) { value.x = engine.userProperties.lightSize / 64; value.y = engine.userProperties.lightSize / 64; value.z = 1; return value; }\n"};
+  light.size=`${lightTextureSize} ${lightTextureSize}`;
+  const scale=p.general.properties.lightSize.value/lightTextureSize;
+  light.scale={value:`${scale} ${scale} 1`,script:`'use strict';\nexport function update(value) { value.x = engine.userProperties.lightSize / ${lightTextureSize}; value.y = engine.userProperties.lightSize / ${lightTextureSize}; value.z = 1; return value; }\n`};
   light.visible={value:p.general.properties.lightVisible.value,script:"'use strict';\nexport function update(value) { return engine.userProperties.lightVisible; }\n"};
   scene.objects=[{id:1,name:'Original image background',image:'models/mcp_background.json',origin:`${width/2} ${height/2} 0`,size:`${width} ${height}`},light];
   files.set('project.json',Buffer.from(json(p)));files.set('scene.json',Buffer.from(json(scene)));
@@ -56,7 +58,7 @@ export async function imageSceneFiles(data:Buffer,properties:Record<string,unkno
   return {files,image};
 }
 
-async function compile(compiler:string,scratch:string,installDir:string,stem:string,signal?:AbortSignal) {
+async function compile(compiler:string,scratch:string,installDir:string,stem:string,expected:{width:number;height:number},signal?:AbortSignal) {
   active(signal);
   const output=`materials/${stem}.tex`;
   const stdout=await new Promise<string>((resolve,reject)=>{
@@ -65,7 +67,7 @@ async function compile(compiler:string,scratch:string,installDir:string,stem:str
       (error,stdout)=>error?reject(new Fault(signal?.aborted?'SCENE_CANCELLED':'TEXTURE_COMPILE_FAILED','Official texture compiler failed, was cancelled or exceeded its 30 second / 64 KiB output budget.')):resolve(stdout));
   });
   const data=await readAssetSource({workspace:scratch,projectRoots:[],assetRoots:[scratch],timeoutMs:1000},0,output,maxTextureBytes,'TEXTURE_LIMIT');
-  if(data.length<32||data.toString('ascii',0,9)!=='TEXV0005\x00') throw new Fault('INVALID_TEXTURE','Compiler did not produce a bounded TEXV0005 texture.');
+  requireCompiledTexture(data,expected);
   return {data,output,stdout:stdout.slice(0,4096)};
 }
 
@@ -86,7 +88,9 @@ export async function createImageScene(projects:Projects,args:{name:string;title
   try {
     await writeTree(scratch,files);
     for(const stem of ['mcp_background','mcp_orb']) {
-      const result=await compile(compiler,scratch,projects.config.installDir,stem,signal);
+      const expected = stem === 'mcp_background'
+        ? {width:image.displayWidth,height:image.displayHeight} : {width:lightTextureSize,height:lightTextureSize};
+      const result=await compile(compiler,scratch,projects.config.installDir,stem,expected,signal);
       files.set(result.output,result.data);compilation.push({path:result.output,sha256:hash(result.data),bytes:result.data.length,stdout:result.stdout});
     }
     const report=validate(files);if(!report.valid) throw new Fault('VALIDATION_FAILED','Compiled Scene candidate failed validation.',report);
@@ -100,5 +104,5 @@ export async function createImageScene(projects:Projects,args:{name:string;title
   active(signal);
   const saved=await projects.createFiles(args.name,args.title,files,{sourceProjectId:null,templateId:'scene-image-light',imageSourceHash:image.sha256});
   return {...saved,image,originalBytesPreserved:true,compilation:{compiler,format:'rgba8888',mipmaps:false,textures:compilation},
-    scope:'Two independent image layers, not character/background segmentation. PNG is oriented and converted to sRGB for compilation; original source bytes remain in sources/. Texture header checks are not full TEX decoding. Inspect native frames and live property response in the official engine.'};
+    scope:'Two independent image layers. PNG is oriented and converted to sRGB for compilation; original source bytes remain in sources/. Static checks cover the texture container and expected dimensions. Inspect native frames and live property response in the official engine.'};
 }

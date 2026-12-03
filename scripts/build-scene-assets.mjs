@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { loadConfig, noLinks, atomicWrite, hash, readTree, writeTree } from '../dist/files.js';
+import { pngInfo } from '../dist/native.js';
+import { requireCompiledTexture } from '../dist/texture.js';
 const root = fileURLToPath(new URL('../',import.meta.url));
 const flag = process.argv.indexOf('--config');
 const config = await loadConfig(flag >= 0 ? path.resolve(process.argv[flag+1]) : path.join(root,'we.config.json'));
@@ -23,7 +25,8 @@ try {
   // Match the forward-slash paths used by the official editor/compiler invocation.
   const result = await promisify(execFile)(compiler,['-tex','-i',source.replaceAll('\\','/'),'-o',output.replaceAll('\\','/')],{cwd:config.installDir,windowsHide:true,shell:false,timeout:30000,maxBuffer:64*1024});
   const data = await fs.readFile(output);
-  if (data.length < 32 || data.length > 4*1024*1024 || data.toString('ascii',0,8) !== 'TEXV0005') throw new Error('Compiler did not produce a bounded TEXV0005 texture.');
+  if (data.length > 4*1024*1024) throw new Error('Compiled template texture exceeds 4 MiB.');
+  requireCompiledTexture(data,pngInfo(await fs.readFile(source)));
   const target = path.join(template,'materials','mcp_orb.tex');
   await noLinks(target);
   await atomicWrite(target,data);

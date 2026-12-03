@@ -182,9 +182,11 @@ Scene 的 Origin 属性内联绑定 SceneScript，源码位于 `scene.json` 的 
 npm.cmd run build:scene-assets
 ```
 
-此开发脚本读取本机配置中的 `installDir`，调用官方 `bin/resourcecompiler64.exe -tex -i ... -o ...`。它在独立临时工程中编译，通过头部和尺寸限制检查后才替换模板 TEX，并输出编译器、源图与产物 SHA-256。松散 PNG 在本机曾使编译器超时，所以保留完整工程和 `materials` 目录布局。编译器未随仓库分发；该调用方式仅在当前安装版本验证。脚本更新的是仓库模板，不会自动更新已经创建的工程副本。
+此开发脚本读取本机配置中的 `installDir`，调用官方 `bin/resourcecompiler64.exe -tex -i ... -o ...`。它在独立临时工程中编译，仅在产物通过 4 MiB 大小上限、TEX 容器和源图尺寸检查后替换仓库模板，并输出编译器、源图与产物 SHA-256。已创建的工程使用各自的模板副本。`we_scene_create` 对背景和叠加层分别使用同一套容器与尺寸检查，失败时返回 `INVALID_TEXTURE`。该编译流程在本机安装版本上验证，运行时需要本机的官方编译器。
 
-Scene 静态检查返回 `sceneDependencies`，遍历本地 `image → model.material → passes.textures → TEX`，检查危险路径、TEX 头部和“有源图但缺少编译纹理”的情况。安装目录共享资产无法仅从工程内容确认，因此未解析引用保留为警告；`valid: true` 不表示所有依赖完整或脚本正确。检查上限为 2000 对象/引用、每材质 64 pass、每 pass 32 纹理，超限明确告警。粒子、3D 模型、自定义 shader、动态资产和完整 TEX 解码尚不在静态检查范围内。
+Scene 静态检查返回 `sceneDependencies`，沿本地 `image → model.material → passes.textures → TEX` 检查引用路径、编译纹理缺失及 TEX 容器。对已识别的 `TEXV0005/TEXI0001` 和 `TEXB0001–0004` 布局，检查逐级 mipmap 的尺寸、数据长度和边界，以及体积纹理和动画帧表的结构。对 LZ4 块核对压缩记录和展开长度，对未压缩的内嵌 PNG 核对块边界与 CRC。检测到损坏时，校验报告在 `errors` 中给出纹理路径和原因，预览与发布暂存会停止。
+
+导入工程含未知布局或引用未解析的引擎共享资源时，原因记录在 `warnings` 中，调用方可据此决定是否实机验证。单个纹理最多检查 65,536 条 mipmap 记录。依赖遍历上限为 2,000 个对象或引用、每材质 64 个 pass、每个 pass 32 个纹理。静态检查不解码完整像素，也不校验粒子、3D 模型、自定义 shader 或动态资产的渲染效果。
 
 `scene-orbit` 使用引擎自带 `genericimage4` shader，离线运行仍依赖已安装的官方引擎。模板不含第三方壁纸图片、工坊 ID 或外部播放器代码。
 

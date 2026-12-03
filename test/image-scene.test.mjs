@@ -71,11 +71,17 @@ test('real MCP Scene creation writes one validated candidate, refuses stale hash
   assert.deepEqual(await fs.readFile(path.join(assets,'用户图片.png')),data);
 });
 
-for(const [mode,code] of [['failure','TEXTURE_COMPILE_FAILED'],['overflow','TEXTURE_COMPILE_FAILED'],['corrupt','INVALID_TEXTURE'],['oversize','TEXTURE_LIMIT']])
+for(const [mode,code] of [
+  ['failure','TEXTURE_COMPILE_FAILED'],['overflow','TEXTURE_COMPILE_FAILED'],
+  ['corrupt','INVALID_TEXTURE'],['truncated','INVALID_TEXTURE'],['wrong-dimensions','INVALID_TEXTURE'],
+  ['oversize','TEXTURE_LIMIT']
+])
   test('compiler '+mode+' leaves no new project or build directory',{skip:process.platform!=='win32'},async t=>{
-    const {workspace,args,call}=await fixture(t,mode);
-    const failed=await call('we_scene_create',args);assert.equal(failed.structuredContent.error.code,code);
+    const {workspace,args,call,data,assets}=await fixture(t,mode);
+    const failed=await call('we_scene_create',args);
+    assert.equal(failed.structuredContent.error?.code,code);
     assert.deepEqual(await fs.readdir(path.join(workspace,'projects')),[]);assert.deepEqual(await fs.readdir(path.join(workspace,'scene-builds')),[]);
+    assert.deepEqual(await fs.readFile(path.join(assets,args.sourcePath)),data);
     assert.equal((await call('we_workspace_diagnose')).structuredContent.mode,'owner');
   });
 
